@@ -1,0 +1,47 @@
+name: LARANET - despliegue diario
+
+on:
+  schedule:
+    # 03:17 hora argentina (UTC-3)
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'verify = solo lectura; publish = publicar los cambios'
+        required: true
+        default: verify
+        type: choice
+        options:
+          - verify
+          - publish
+
+permissions:
+  contents: read
+
+concurrency:
+  group: laranet-ferozo-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: laranet-production
+    steps:
+      - name: Obtener la revisión exacta
+        shell: bash
+        run: |
+          git init -q .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git fetch --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - name: Pruebas de web pública
+        run: node tests/central-public.test.cjs
+      - name: Verificar o desplegar por FTPS
+        env:
+          DEPLOY_MODE: ${{ vars.LARANET_DEPLOY_ENABLED == 'true' && (github.event_name == 'schedule' || inputs.mode == 'publish') && 'publish' || 'verify' }}
+          LARANET_FTPS_HOST: ${{ secrets.LARANET_FTPS_HOST }}
+          LARANET_FTPS_USER: ${{ secrets.LARANET_FTPS_USER }}
+          LARANET_FTPS_PASSWORD: ${{ secrets.LARANET_FTPS_PASSWORD }}
+        run: python3 scripts/deploy_laranet.py
