@@ -1,0 +1,55 @@
+name: LARANET - despliegue diario
+
+on:
+  schedule:
+    # 03:17 hora argentina (UTC-3)
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'verify = solo lectura; publish = publicar los cambios'
+        required: true
+        default: verify
+        type: choice
+        options:
+          - verify
+          - publish
+
+permissions:
+  contents: read
+
+concurrency:
+  group: laranet-ferozo-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.LARANET_DEPLOY_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: laranet-production
+    steps:
+      - name: Obtener la revisión exacta
+        shell: bash
+        run: |
+          git init -q .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git fetch --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - name: Pruebas de web pública
+        run: node tests/central-public.test.cjs
+      - name: Verificar o desplegar por FTPS
+        env:
+          DEPLOY_MODE: ${{ vars.LARANET_DEPLOY_ENABLED == 'true' && (github.event_name == 'schedule' || inputs.mode == 'publish') && 'publish' || 'verify' }}
+          LARANET_FTPS_HOST: ${{ secrets.LARANET_FTPS_HOST }}
+          LARANET_FTPS_USER: ${{ secrets.LARANET_FTPS_USER }}
+          LARANET_FTPS_PASSWORD: ${{ secrets.LARANET_FTPS_PASSWORD }}
+        run: python3 scripts/deploy_laranet.py
+      - name: Verificar publicación por HTTPS
+        if: vars.LARANET_DEPLOY_ENABLED == 'true' && (github.event_name == 'schedule' || inputs.mode == 'publish')
+        shell: bash
+        run: |
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 30 'https://laranet.com.ar/' -o /dev/null
+          actual="$(curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 30 "https://laranet.com.ar/laranet-deploy-version.txt?sha=$GITHUB_SHA")"
+          test "$actual" = "$GITHUB_SHA"
+          echo "Production HTTPS and commit marker verified."
