@@ -41,14 +41,23 @@ class Remote:
     def __init__(self, ftp):
         self.ftp = ftp
         self.catalog = {}
+        self.current = None
+
+    def cwd(self, dirpath):
+        if self.current != dirpath:
+            self.ftp.cwd('/' + dirpath if dirpath else '/')
+            self.current = dirpath
 
     def entries(self, dirpath):
         if dirpath not in self.catalog:
-            self.ftp.cwd('/' + dirpath if dirpath else '/')
+            self.cwd(dirpath)
             self.catalog[dirpath] = {posixpath.basename(path.rstrip('/')) for path in self.ftp.nlst() if path.rstrip('/') not in ('', '.', '..')}
         return self.catalog[dirpath]
 
     def directory(self, dirpath, create=False):
+        if dirpath in self.catalog:
+            self.cwd(dirpath)
+            return True
         current = ''
         for part in PurePosixPath(dirpath).parts if dirpath else ():
             parent = self.entries(current)
@@ -59,7 +68,7 @@ class Remote:
                 self.ftp.mkd('/' + candidate)
                 parent.add(part)
                 self.catalog[candidate] = set()
-            self.ftp.cwd('/' + candidate)  # fails rather than treating a file as a dir
+            self.cwd(candidate)  # fails rather than treating a file as a dir
             current = candidate
         return True
 
@@ -67,7 +76,7 @@ class Remote:
         directory, name = posixpath.split(path)
         if not self.directory(directory) or name not in self.entries(directory):
             return None
-        self.ftp.cwd('/' + directory if directory else '/')
+        self.cwd(directory)
         data = io.BytesIO()
         self.ftp.retrbinary('RETR ' + name, data.write)
         return data.getvalue()
@@ -75,7 +84,7 @@ class Remote:
     def write(self, path, content):
         directory, name = posixpath.split(path)
         self.directory(directory, create=True)
-        self.ftp.cwd('/' + directory if directory else '/')
+        self.cwd(directory)
         tmp = '.laranet-tmp-' + uuid.uuid4().hex
         try:
             self.ftp.storbinary('STOR ' + tmp, io.BytesIO(content))
@@ -90,7 +99,7 @@ class Remote:
 
     def delete_new(self, path):
         directory, name = posixpath.split(path)
-        self.ftp.cwd('/' + directory if directory else '/')
+        self.cwd(directory)
         self.ftp.delete(name)
         self.entries(directory).discard(name)
 
@@ -110,6 +119,9 @@ def deploy(remote, files, sha, publish):
         if old != data:
             changes.append((path, data, old))
     print(f'Checked {len(files)} allowed files; {len(changes)} differ. Mode: {"publish" if publish else "verify"}.')
+    for path, data, old in changes:
+        kind = 'new file' if old is None else ('line endings only' if old.replace(b'\r\n', b'\n') == data.replace(b'\r\n', b'\n') else 'content changed')
+        print(f'  {path}: {kind}', flush=True)
     if not publish:
         return
     # Assets before HTML so new references are likelier to work during upload.
